@@ -8,7 +8,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class TransaccionService {
-
     @Autowired
     private TransaccionEntregaRepository transaccionRepo;
     @Autowired
@@ -16,66 +15,137 @@ public class TransaccionService {
     @Autowired
     private PuntoRecoleccionRepository puntoRepo;
     @Autowired
-    private CalculadoraPuntos calculadora; // Aquí inyecta parte de la estrategia (Estandar o Campaña)
-    /*
-     * @Autowired
-     * private CalculoCampana calculadora; // Inyectamos la estrategia de campaña
-     * para futuras pruebas
-     */
+    private CalculadoraPuntos calculadora; // 🎯 Estrategia dinámica
+    @Autowired
+    private TipoMaterialRepository materialRepo;
     @Autowired
     private ServicioNotificaciones notificadorService;
+    @Autowired
+    private ResendService resendService;
+    @Autowired
+    private PushService pushService;
 
     @Transactional
-    public TransaccionEntrega procesarEntrega(Long usuarioId, Long puntoId, double kilos) {
+    public TransaccionEntrega procesarEntrega(Long usuarioId, Long puntoId, double kilos, Long encargadoId,
+            Long materialId) {
 
-        // 1. Búsqueda de actores (Factory check)
+        // 1. VALIDACIONES INICIALES
         Usuario baseUser = usuarioRepo.findById(usuarioId)
                 .orElseThrow(() -> new RuntimeException("Usuario no encontrado"));
         if (!(baseUser instanceof Reciclador)) {
-            throw new RuntimeException("El usuario debe ser un reciclador para realizar entregas");
+            throw new RuntimeException("Solo los recicladores pueden recibir puntos.");
         }
         Reciclador reciclador = (Reciclador) baseUser;
 
         PuntoRecoleccion punto = puntoRepo.findById(puntoId)
-                .orElseThrow(() -> new RuntimeException("Punto no encontrado"));
+                .orElseThrow(() -> new RuntimeException("Estación GTI no encontrada."));
 
-        // 2. Creamos la Transacción (Cabecera del UML)
+        TipoMaterial material = materialRepo.findById(materialId)
+                .orElseThrow(() -> new RuntimeException("Material no catalogado."));
+
+        // Asegurar Billetera
+        if (reciclador.getBilletera() == null) {
+            BilleteraReciclador nb = new BilleteraReciclador();
+            nb.setReciclador(reciclador);
+            reciclador.setBilletera(nb);
+        }
+
+        // 2. CREACIÓN DE ENTIDADES
         TransaccionEntrega t = new TransaccionEntrega();
         t.setReciclador(reciclador);
         t.setPunto(punto);
         t.setCantidadKilos(kilos);
-        // t.setPuntosOtorgados(puntosGanados);
-        t.setEstado(EstadoTransaccion.PENDIENTE);
-        // TransaccionEntrega guardada = transaccionRepo.save(t);
+        t.setEstado(EstadoTransaccion.VALIDADA);
 
-        // 3. IMPLEMENTAMOS LA COMPOSICIÓN (Diamante Negro del UML)
+        // Registrar auditoría si hay encargado
+        if (encargadoId != null) {
+            Usuario encargadoObj = usuarioRepo.findById(encargadoId).orElse(null);
+            if (encargadoObj instanceof EncargadoPunto e) {
+                t.setEncargado(e);
+                e.setBotesVaciosTotales(e.getBotesVaciosTotales() + 1);
+            }
+        }
+
+        // 3. CONSTRUCCIÓN DEL DETALLE (Material seleccionado)
         DetalleEntrega detalle = new DetalleEntrega();
         detalle.setCantidad((float) kilos);
-        // detalle.setMaterial("Plástico"); // Aquí podrías mejorar para aceptar
-        // diferentes materiales
-        // detalle.setPuntosOtorgados(puntosGanados);
-        // detalle.setMaterial(punto.getMateriales().get(0));
-        // t.getDetalles().add(detalle);
-        t.getDetalles().add(detalle);// Agregamos a la lista +List<DetalleEntrega>
+        detalle.setMaterial(material); // ✅ Material enviado desde el selector del front
+        t.getDetalles().add(detalle);
 
-        // 4. APLICAMOS EL PATRÓN STRATEGY (Firma corregida: List en lugar de double)
-        int puntosGanados = calculadora.calcular(t.getDetalles());
-        t.setPuntosOtorgados(puntosGanados);
-        detalle.setPuntosOtorgados(puntosGanados);
+        // 🎯 4. CÁLCULO MEDIANTE CALCULADORA (Delegación)
+        // La calculadora estándar multiplicará kilos * puntos del material.
+        int puntosFinales = calculadora.calcular(t.getDetalles());
 
-        // 5. Actualizamos saldo en DB de forma segura
-        //int saldoActual = reciclador.getSaldoPuntos() != null ? reciclador.getSaldoPuntos() : 0;
-        //reciclador.setSaldoPuntos(saldoActual + puntosGanados);
-        //usuarioRepo.save(reciclador);
-        TransaccionEntrega guardada = transaccionRepo.save(t);
+        t.setPuntosOtorgados(puntosFinales);
+        detalle.setPuntosOtorgados(puntosFinales);
 
-        // 6. El TRIGGER del Patrón Observer
-        String mensaje = String.format("¡Hola %s! Se ha registrado tu entrega de %.2f kg en %s. Puntos pendientes: %d",
-                reciclador.getNombre(), kilos, punto.getNombre(), puntosGanados);
+        // 5. ACTUALIZACIÓN DE SALDOS
+        int saldoAnt = (reciclador.getSaldoPuntos() != null) ? reciclador.getSaldoPuntos() : 0;
+        reciclador.setSaldoPuntos(saldoAnt + puntosFinales);
 
-        notificadorService.notificar(mensaje);
-        notificadorService.notificar("¡Genial! Has entregado " + kilos + "kg de plástico en Campanario.");
+        double kgAnt = (reciclador.getBilletera().getKilosAportados() != null)
+                ? reciclador.getBilletera().getKilosAportados()
+                : 0.0;
+        reciclador.getBilletera().setKilosAportados(kgAnt + kilos);
 
-        return guardada;
+        // 6. PERSISTENCIA
+        usuarioRepo.save(reciclador);
+        usuarioRepo.saveAndFlush(reciclador);
+        //TransaccionEntrega guardada = transaccionRepo.save(t);
+
+        // Notificaciones
+        String msj = String.format("¡Hola %s! Ganaste %d pts por traer %s.", reciclador.getNombre(), puntosFinales,
+                material.getNombre());
+        notificadorService.notificar(msj);
+
+        // ✅ NUEVO: Enviar email con Resend
+        resendService.enviarPuntosRecibidos(
+            reciclador.getCorreo(),
+            reciclador.getNombre(),
+            puntosFinales,
+            punto.getNombre(),
+            String.valueOf(t.getId() != null ? t.getId() : "0"),
+            saldoAnt,
+            reciclador.getSaldoPuntos()
+        );
+
+        // ✅ NUEVO: Enviar push notification
+        pushService.notificarPuntosAUsuario(
+            reciclador.getId(),
+            puntosFinales,
+            punto.getNombre()
+        );
+
+        // ⚠️ VERIFICAR: Alerta de bote lleno si supera 85%
+        punto.setNivelLlenado(punto.getNivelLlenado() + (kilos / punto.getCapacidadMaxima() * 100));
+        if (punto.getNivelLlenado() > 85.0) {
+            punto.setEstadoBote("LLENO");
+            puntoRepo.save(punto);
+            
+            // Notificar al encargado del punto
+            if (t.getEncargado() != null) {
+                EncargadoPunto encargado = t.getEncargado();
+                resendService.enviarAlertaBoteLleno(
+                    encargado.getCorreo(),
+                    encargado.getNombre(),
+                    punto.getNombre(),
+                    punto.getNivelLlenado(),
+                    punto.getNivelLlenado() * punto.getCapacidadMaxima() / 100,
+                    punto.getCapacidadMaxima(),
+                    String.valueOf(punto.getId())
+                );
+                
+                pushService.notificarBoteLlenoAUsuario(
+                    encargado.getId(),
+                    punto.getNombre(),
+                    punto.getNivelLlenado()
+                );
+            }
+        } else {
+            puntoRepo.save(punto);
+        }
+
+        return transaccionRepo.save(t);
+        // return guardada;
     }
 }
