@@ -20,6 +20,10 @@ public class TransaccionService {
     private TipoMaterialRepository materialRepo;
     @Autowired
     private ServicioNotificaciones notificadorService;
+    @Autowired
+    private ResendService resendService;
+    @Autowired
+    private PushService pushService;
 
     @Transactional
     public TransaccionEntrega procesarEntrega(Long usuarioId, Long puntoId, double kilos, Long encargadoId,
@@ -93,6 +97,53 @@ public class TransaccionService {
         String msj = String.format("¡Hola %s! Ganaste %d pts por traer %s.", reciclador.getNombre(), puntosFinales,
                 material.getNombre());
         notificadorService.notificar(msj);
+
+        // ✅ NUEVO: Enviar email con Resend
+        resendService.enviarPuntosRecibidos(
+            reciclador.getCorreo(),
+            reciclador.getNombre(),
+            puntosFinales,
+            punto.getNombre(),
+            String.valueOf(t.getId() != null ? t.getId() : "0"),
+            saldoAnt,
+            reciclador.getSaldoPuntos()
+        );
+
+        // ✅ NUEVO: Enviar push notification
+        pushService.notificarPuntosAUsuario(
+            reciclador.getId(),
+            puntosFinales,
+            punto.getNombre()
+        );
+
+        // ⚠️ VERIFICAR: Alerta de bote lleno si supera 85%
+        punto.setNivelLlenado(punto.getNivelLlenado() + (kilos / punto.getCapacidadMaxima() * 100));
+        if (punto.getNivelLlenado() > 85.0) {
+            punto.setEstadoBote("LLENO");
+            puntoRepo.save(punto);
+            
+            // Notificar al encargado del punto
+            if (t.getEncargado() != null) {
+                EncargadoPunto encargado = t.getEncargado();
+                resendService.enviarAlertaBoteLleno(
+                    encargado.getCorreo(),
+                    encargado.getNombre(),
+                    punto.getNombre(),
+                    punto.getNivelLlenado(),
+                    punto.getNivelLlenado() * punto.getCapacidadMaxima() / 100,
+                    punto.getCapacidadMaxima(),
+                    String.valueOf(punto.getId())
+                );
+                
+                pushService.notificarBoteLlenoAUsuario(
+                    encargado.getId(),
+                    punto.getNombre(),
+                    punto.getNivelLlenado()
+                );
+            }
+        } else {
+            puntoRepo.save(punto);
+        }
 
         return transaccionRepo.save(t);
         // return guardada;

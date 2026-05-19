@@ -19,6 +19,10 @@ public class CanjeService {
     private ServicioNotificaciones notificadorService;
     @Autowired
     private GestorInventario gestorInventario;
+    @Autowired
+    private ResendService resendService;
+    @Autowired
+    private PushService pushService;
 
     @Transactional
     public PedidoCanje procesarCanje(Long userId, Long productoId, String direccion) {
@@ -61,6 +65,23 @@ public class CanjeService {
                 reciclador.getNombre(), producto.getNombre(), producto.getCostoPuntos());
 
         notificadorService.notificar(mensaje);
+
+        // ✅ NUEVO: Enviar email de canje confirmado con Resend
+        resendService.enviarCanjeConfirmado(
+            reciclador.getCorreo(),
+            reciclador.getNombre(),
+            producto.getNombre(),
+            producto.getCostoPuntos(),
+            String.valueOf(guardado.getId() != null ? guardado.getId() : "0"),
+            direccion
+        );
+
+        // ✅ NUEVO: Enviar push notification de canje
+        pushService.notificarCanjeAUsuario(
+            reciclador.getId(),
+            producto.getNombre(),
+            String.valueOf(guardado.getId() != null ? guardado.getId() : "0")
+        );
 
         return guardado;
     }
