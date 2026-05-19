@@ -4,3 +4,27 @@ spring.datasource.username=tu_usuario
 spring.datasource.password=tu_password
 spring.jpa.hibernate.ddl-auto=update
 server.port=8080
+
+# ===========================================
+# CONFIGURACIÓN DE NOTIFICACIONES - GTI-3
+# ===========================================
+
+# Resend API para emails transaccionales
+# Obtén tu API key en https://resend.com/api-keys
+# Gratis hasta 3.000 emails/mes
+resend.api.key=re_test_1234567890
+resend.from.email=noreply@ecoreciclaje.co
+
+# Web Push - VAPID Keys
+# Generar nuevas keys con: npx web-push generate-vapid-keys
+push.vapid.public.key=BM7kYqJzT9sL3pR5vN8xW2qA4cD6fG0hI1jK3lM5nO7pQ9rS1tU3vW5xY7zA2bC4dE6fG8hI0jK2lM4nO6pQ8r
+push.vapid.private.key=aB3cD4eF5gH6iJ7kL8mN9oP0qR1sT2uV3wX4yZ5aB6cD
+push.vapid.subject=mailto:soporte@ecoreciclaje.co
+
+# SMTP (opcional, para fallback)
+spring.mail.host=smtp.resend.com
+spring.mail.port=587
+spring.mail.username=resend
+spring.mail.password=${resend.api.key}
+spring.mail.properties.mail.smtp.auth=true
+spring.mail.properties.mail.smtp.starttls.enable=true
